@@ -275,7 +275,7 @@ function ordinal(n) {
 
 // ---- Alerts: sound, vibration, flashing title and a phone notification ----
 // Browsers only allow sound after the patient taps something, so the check-in
-// button (or "Test alert") unlocks it. Phone notifications need HTTPS, so they
+// button (or opening a saved number) unlocks it. Phone notifications need HTTPS, so they
 // work on the online system; on the local Wi-Fi the sound, vibration and
 // flashing tab title still alert the patient.
 let audioCtx = null;
@@ -317,7 +317,7 @@ function updateAlertsCard() {
     allow.hidden = !(canNotify() && Notification.permission === "default");
     byId("alerts-state").textContent = alertsUnlocked
         ? "Alerts are on. Keep this page open; your phone will ring and vibrate when it is your turn."
-        : "Tap \"Test alert\" so your phone can ring and vibrate when it is your turn.";
+        : "Keep this page open. Your phone will ring and vibrate when it is your turn.";
 }
 
 function chime(count = 3) {
@@ -588,11 +588,6 @@ function startOver() {
 }
 
 form.addEventListener("submit", submit);
-byId("test-alert").addEventListener("click", () => {
-    unlockAlerts();
-    chime(1);
-    buzz([300, 150, 300]);
-});
 byId("allow-notify").addEventListener("click", askNotificationPermission);
 // Any tap on the page silences a ringing "your turn" alert.
 document.addEventListener("pointerdown", () => {
