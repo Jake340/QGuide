@@ -74,7 +74,7 @@ if (-not $ip -or $ip -like '169.254.*') {
 }
 
 Say 'Router settings'
-Check ($ssid -notlike 'PLDT*') 'Laptop is on the router''s Wi-Fi, not the home Wi-Fi' "Connect the laptop to the router's Wi-Fi, then run this again."
+Check ($gateway -eq '192.168.0.1') "Laptop is on the OPD-Check-in router (TP-Link 192.168.0.1)" "The laptop is on '$ssid' ($gateway). Connect the laptop to the OPD-Check-in Wi-Fi, then run this again."
 Check (($dns.Count -eq 1) -and ($dns[0] -eq $ip)) "Router gives out this laptop ($ip) as the only DNS" `
     "Router: DHCP Server > Primary DNS = $ip, Secondary DNS empty. Address Reservation: MAC $mac = $ip. Save, then disconnect and reconnect the laptop's Wi-Fi and run this again."
 Say "  ?    AP / client isolation is off (only the phone test shows this)" 'Cyan'

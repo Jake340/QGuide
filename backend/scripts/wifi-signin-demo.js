@@ -19,7 +19,7 @@
 // Optional settings:
 //   QGUIDE_TRUSTED_IPS   comma-separated devices that get normal internet
 //                        (e.g. the TV or the nurse's PC). This laptop always does.
-//   QGUIDE_UPSTREAM_DNS  real DNS server used in hybrid mode (default 8.8.8.8).
+//   QGUIDE_UPSTREAM_DNS  real DNS servers used in hybrid mode (default 8.8.8.8,1.1.1.1).
 //   QGUIDE_HTTP_PORT / QGUIDE_DNS_PORT   only for testing (defaults 80 / 53).
 //
 // Setup and removal: see wifi-signin-hosts.ps1 in this folder.
@@ -31,7 +31,8 @@ const HOTSPOT_IP = process.env.QGUIDE_HOTSPOT_IP || "192.168.137.1";
 const ONLINE_URL = (process.env.QGUIDE_ONLINE_URL || "").trim().replace(/\/+$/, "");
 const ONLINE_HOST = ONLINE_URL ? new URL(ONLINE_URL).hostname.toLowerCase() : "";
 const CHECKIN_URL = ONLINE_URL ? `${ONLINE_URL}/checkin/` : `http://${HOTSPOT_IP}:3000/checkin/`;
-const UPSTREAM_DNS = process.env.QGUIDE_UPSTREAM_DNS || "8.8.8.8";
+const UPSTREAM_DNS = (process.env.QGUIDE_UPSTREAM_DNS || "8.8.8.8,1.1.1.1")
+    .split(",").map((ip) => ip.trim()).filter(Boolean);
 const TRUSTED = new Set(
     [HOTSPOT_IP, "127.0.0.1", ...(process.env.QGUIDE_TRUSTED_IPS || "").split(",")]
         .map((ip) => ip.trim())
@@ -95,24 +96,48 @@ function dnsReply(query, question) {
     return Buffer.concat(parts);
 }
 
+// Addresses phones use for their "do I have internet?" test. These are always
+// answered with this laptop, even for trusted devices, so the sign-in popup
+// always appears and the start script can test it from the laptop itself.
+const PHONE_CHECKS = [
+    "connectivitycheck.gstatic.com",
+    "connectivitycheck.android.com",
+    "clients3.google.com",
+    "connect.rom.miui.com",
+    "conn1.oppomobile.com",
+    "conn2.oppomobile.com",
+    "wifi.vivo.com.cn",
+    "connectivitycheck.platform.hicloud.com",
+    "captive.apple.com"
+];
+
 // Hybrid mode: should this lookup get the real answer from the internet?
 function passThrough(name, fromIp) {
     if (!ONLINE_URL) return false;
+    if (PHONE_CHECKS.includes(name)) return false;
     if (TRUSTED.has(fromIp)) return true;
     return name === ONLINE_HOST || name.endsWith(`.${ONLINE_HOST}`);
 }
 
-// Sends the query to the real DNS server and relays its answer back.
+// Sends the query to the real DNS servers and relays the first answer back.
+// Two servers, so one blocked or slow server does not break the sign-in.
 function forward(query, from) {
     const upstream = dgram.createSocket("udp4");
-    const timer = setTimeout(() => upstream.close(), 4000);
-    upstream.on("error", () => { clearTimeout(timer); upstream.close(); });
-    upstream.on("message", (reply) => {
+    let done = false;
+    const finish = () => {
+        if (done) return;
+        done = true;
         clearTimeout(timer);
         upstream.close();
+    };
+    const timer = setTimeout(finish, 4000);
+    upstream.on("error", finish);
+    upstream.on("message", (reply) => {
+        if (done) return;
         dns.send(reply, from.port, from.address);
+        finish();
     });
-    upstream.send(query, 53, UPSTREAM_DNS);
+    UPSTREAM_DNS.forEach((server) => upstream.send(query, 53, server));
 }
 
 const dns = dgram.createSocket("udp4");
