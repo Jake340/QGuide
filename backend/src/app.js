@@ -43,6 +43,12 @@ if (hasDashboard) {
     });
 }
 
+// Common ways people type the address ("/check-in", "/CheckIn") lead to the same page.
+app.get(/^\/check[-_]?in\/?$/i, (req, res, next) => {
+    if (req.path === "/checkin/") return next();
+    return res.redirect(302, "/checkin/");
+});
+
 // Patient page opened by the Wi-Fi sign-in screen. Its files must load over the
 // plain HTTP that sign-in screens start on, so they are not upgraded to HTTPS.
 app.use(

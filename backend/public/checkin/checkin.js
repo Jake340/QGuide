@@ -13,7 +13,7 @@ const contactInput = byId("contact-number");
 let mode = "new";
 const STORAGE_KEY = "qguide_active_tickets";
 const LEGACY_STORAGE_KEY = "qguide_active_ticket";
-const STATUS_REFRESH_MS = 15000;
+const STATUS_REFRESH_MS = 10000;
 const FINISHED_STATUSES = ["COMPLETED", "CANCELLED"];
 
 let clinics = [];
@@ -107,6 +107,7 @@ function renderSavedTickets() {
 
 function showSavedTicket(entry) {
     clearMessage();
+    unlockAlerts();
     patient = entry.patient;
     patientDateOfBirth = entry.patientDateOfBirth;
     const { clinicName, directions, location } = entry.currentTicket;
@@ -272,8 +273,151 @@ function ordinal(n) {
     return `${n}${["th", "st", "nd", "rd"][n % 10] || "th"}`;
 }
 
+// ---- Alerts: sound, vibration, flashing title and a phone notification ----
+// Browsers only allow sound after the patient taps something, so the check-in
+// button (or "Test alert") unlocks it. Phone notifications need HTTPS, so they
+// work on the online system; on the local Wi-Fi the sound, vibration and
+// flashing tab title still alert the patient.
+let audioCtx = null;
+let alertsUnlocked = false;
+let titleTimer = null;
+let repeatTimer = null;
+const baseTitle = document.title;
+
+function unlockAlerts() {
+    alertsUnlocked = true;
+    try {
+        const Ctx = window.AudioContext || window.webkitAudioContext;
+        if (Ctx && !audioCtx) audioCtx = new Ctx();
+        if (audioCtx && audioCtx.state === "suspended") audioCtx.resume();
+    } catch { /* no sound on this phone */ }
+    registerAlertWorker();
+    updateAlertsCard();
+}
+
+function canNotify() {
+    return "Notification" in window && window.isSecureContext && "serviceWorker" in navigator;
+}
+
+function registerAlertWorker() {
+    if (!canNotify()) return;
+    navigator.serviceWorker.register("sw.js").catch(() => {});
+}
+
+async function askNotificationPermission() {
+    unlockAlerts();
+    if (!canNotify()) return;
+    try { await Notification.requestPermission(); } catch { /* ignored */ }
+    updateAlertsCard();
+}
+
+function updateAlertsCard() {
+    const allow = byId("allow-notify");
+    if (!allow) return;
+    allow.hidden = !(canNotify() && Notification.permission === "default");
+    byId("alerts-state").textContent = alertsUnlocked
+        ? "Alerts are on. Keep this page open; your phone will ring and vibrate when it is your turn."
+        : "Tap \"Test alert\" so your phone can ring and vibrate when it is your turn.";
+}
+
+function chime(count = 3) {
+    if (!audioCtx) return;
+    try {
+        const start = audioCtx.currentTime + 0.05;
+        for (let i = 0; i < count; i++) {
+            [880, 1175].forEach((freq, j) => {
+                const t = start + i * 0.9 + j * 0.28;
+                const osc = audioCtx.createOscillator();
+                const gain = audioCtx.createGain();
+                osc.type = "sine";
+                osc.frequency.value = freq;
+                gain.gain.setValueAtTime(0.0001, t);
+                gain.gain.exponentialRampToValueAtTime(0.6, t + 0.02);
+                gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.5);
+                osc.connect(gain).connect(audioCtx.destination);
+                osc.start(t);
+                osc.stop(t + 0.55);
+            });
+        }
+    } catch { /* ignored */ }
+}
+
+function buzz(pattern) {
+    try { if (navigator.vibrate) navigator.vibrate(pattern); } catch { /* ignored */ }
+}
+
+async function phoneNotification(title, body) {
+    if (!canNotify() || Notification.permission !== "granted") return;
+    try {
+        const registration = await navigator.serviceWorker.ready;
+        await registration.showNotification(title, {
+            body,
+            icon: "logo.png",
+            badge: "logo.png",
+            tag: "qguide-turn",
+            renotify: true,
+            requireInteraction: true,
+            vibrate: [400, 200, 400, 200, 400]
+        });
+    } catch { /* ignored */ }
+}
+
+function flashTitle(text) {
+    window.clearInterval(titleTimer);
+    let on = false;
+    titleTimer = window.setInterval(() => {
+        on = !on;
+        document.title = on ? text : baseTitle;
+    }, 1000);
+}
+
+function stopAlerts() {
+    window.clearInterval(titleTimer);
+    window.clearInterval(repeatTimer);
+    titleTimer = null;
+    repeatTimer = null;
+    document.title = baseTitle;
+    try { if (navigator.vibrate) navigator.vibrate(0); } catch { /* ignored */ }
+}
+
+function turnAlert(ticket, location) {
+    const where = location ? `Go to ${location.floorLabel}, Room ${location.roomNumber}.` : "Please go to the clinic room now.";
+    const ring = () => { chime(3); buzz([600, 250, 600, 250, 600]); };
+    ring();
+    flashTitle(`🔔 ${ticket.tokenNumber}: your turn!`);
+    phoneNotification(`It's your turn: ${ticket.tokenNumber}`, where);
+    // Ring again a few times in case the phone was in a pocket.
+    let repeats = 0;
+    window.clearInterval(repeatTimer);
+    repeatTimer = window.setInterval(() => {
+        repeats += 1;
+        if (repeats > 3) return window.clearInterval(repeatTimer);
+        ring();
+    }, 20000);
+}
+
+function soonAlert(ticket) {
+    chime(1);
+    buzz([300, 150, 300]);
+    phoneNotification(`Almost your turn: ${ticket.tokenNumber}`, "Please stay near the clinic. You are next in line.");
+}
+
+function checkForAlerts(previous, ticket, status, location) {
+    const sameTicket = previous && previous.tokenNumber === ticket.tokenNumber;
+    const prevStatus = sameTicket ? previous.status : null;
+    if (status === "CALLED" && prevStatus !== "CALLED") {
+        turnAlert(ticket, location);
+    } else if (status !== "CALLED") {
+        stopAlerts();
+    }
+    const soon = status === "WAITING" && ticket.position > 0 && ticket.position <= 2;
+    const wasSoon = sameTicket && prevStatus === "WAITING" && previous.position > 0 && previous.position <= 2;
+    if (soon && sameTicket && !wasSoon) soonAlert(ticket);
+}
+
 function renderTicket(ticket, clinicName, directions, location) {
     const status = ticket.status || "WAITING";
+    checkForAlerts(currentTicket, ticket, status, location);
     const finished = FINISHED_STATUSES.includes(status);
     const called = status === "CALLED";
     const waiting = status === "WAITING" && ticket.position > 0;
@@ -387,6 +531,7 @@ async function checkIn() {
 async function submit(event) {
     event.preventDefault();
     clearMessage();
+    unlockAlerts();
 
     const problems = validate();
     if (problems.length) {
@@ -443,6 +588,17 @@ function startOver() {
 }
 
 form.addEventListener("submit", submit);
+byId("test-alert").addEventListener("click", () => {
+    unlockAlerts();
+    chime(1);
+    buzz([300, 150, 300]);
+});
+byId("allow-notify").addEventListener("click", askNotificationPermission);
+// Any tap on the page silences a ringing "your turn" alert.
+document.addEventListener("pointerdown", () => {
+    if (repeatTimer) stopAlerts();
+});
+updateAlertsCard();
 byId("tab-new").addEventListener("click", () => setMode("new"));
 byId("tab-returning").addEventListener("click", () => setMode("returning"));
 byId("retry-clinics").addEventListener("click", loadClinics);
