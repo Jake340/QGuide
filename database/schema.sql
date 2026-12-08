@@ -73,14 +73,19 @@ CREATE TABLE IF NOT EXISTS clinic_rooms (
   directions_text VARCHAR(500) NULL,
   is_primary TINYINT(1) NOT NULL DEFAULT 0,
   is_active TINYINT(1) NOT NULL DEFAULT 1,
+  assigned_user_id BIGINT UNSIGNED NULL,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (id),
   UNIQUE KEY uq_clinic_rooms_location (clinic_id, floor_label, room_number),
   KEY idx_clinic_rooms_active (clinic_id, is_active, is_primary),
+  UNIQUE KEY uq_clinic_rooms_assigned_user (assigned_user_id),
   CONSTRAINT fk_clinic_rooms_clinic
     FOREIGN KEY (clinic_id) REFERENCES clinics (id)
-    ON UPDATE CASCADE ON DELETE RESTRICT
+    ON UPDATE CASCADE ON DELETE RESTRICT,
+  CONSTRAINT fk_clinic_rooms_assigned_user
+    FOREIGN KEY (assigned_user_id) REFERENCES users (id)
+    ON UPDATE CASCADE ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- One row for each patient check-in / OPD visit.

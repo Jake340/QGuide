@@ -1,6 +1,10 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
+import '../core/geofence/arrival_geofence_service.dart';
 import '../core/network/api_client.dart';
+import '../core/notifications/arrival_notification_service.dart';
+import 'widgets/qguide_ui.dart';
 
 class PatientHomeScreen extends StatefulWidget {
   const PatientHomeScreen({super.key});
@@ -9,22 +13,18 @@ class PatientHomeScreen extends StatefulWidget {
   State<PatientHomeScreen> createState() => _PatientHomeScreenState();
 }
 
-class _PatientHomeScreenState extends State<PatientHomeScreen> {
+class _PatientHomeScreenState extends State<PatientHomeScreen>
+    with WidgetsBindingObserver {
   final ApiClient _api = ApiClient();
 
   final _registerFormKey = GlobalKey<FormState>();
   final _lookupFormKey = GlobalKey<FormState>();
-  final _queueLookupFormKey = GlobalKey<FormState>();
 
   final _fullNameController = TextEditingController();
   final _registerDobController = TextEditingController();
   final _contactController = TextEditingController();
   final _lookupCodeController = TextEditingController();
   final _lookupDobController = TextEditingController();
-  final _queueCodeController = TextEditingController();
-  final _queueDobController = TextEditingController();
-  final _queueTokenController = TextEditingController();
-  final _queueDateController = TextEditingController();
 
   int _selectedTab = 0;
   bool _busy = false;
@@ -38,26 +38,81 @@ class _PatientHomeScreenState extends State<PatientHomeScreen> {
   Map<String, dynamic>? _ticket;
   Map<String, dynamic>? _ticketClinic;
   Map<String, dynamic>? _queueStatusResult;
-  Map<String, dynamic>? _guidanceResult;
+
+  // The notification can launch the app before this screen starts listening.
+  bool _openedFromArrivalNotification =
+      ArrivalNotificationService.instance.checkInRequests.value > 0;
+  bool _arrivalAlertsNeedPermission = false;
+  bool _syncingArrivalRange = false;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _loadClinics();
+    ArrivalNotificationService.instance.checkInRequests.addListener(
+      _openCheckInForm,
+    );
+    _syncArrivalRange();
+  }
+
+  void _openCheckInForm() {
+    if (!mounted) return;
+    setState(() {
+      _selectedTab = 0;
+      _openedFromArrivalNotification = true;
+    });
+  }
+
+  // Picks up a changed permission or a new range when the patient returns.
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _syncArrivalRange();
+  }
+
+  Future<void> _syncArrivalRange() async {
+    final geofence = ArrivalGeofenceService.instance;
+    if (!geofence.supported || _syncingArrivalRange) return;
+    _syncingArrivalRange = true;
+
+    try {
+      final settings = await _api.getGeofence();
+      final allowed = await geofence.hasPermissions();
+      if (allowed || settings['enabled'] != true) await geofence.sync(settings);
+      if (!mounted) return;
+      setState(() {
+        _arrivalAlertsNeedPermission = settings['enabled'] == true && !allowed;
+      });
+    } catch (error) {
+      // Keep the existing range. Manual check-in still works without it.
+      debugPrint('Could not update the arrival range: $error');
+    } finally {
+      _syncingArrivalRange = false;
+    }
+  }
+
+  Future<void> _turnOnArrivalAlerts() async {
+    final allowed = await ArrivalGeofenceService.instance.requestPermissions();
+    if (!allowed) {
+      _showMessage(
+        'Arrival alerts need notifications and location set to "Allow all the time".',
+      );
+    }
+    await _syncArrivalRange();
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    ArrivalNotificationService.instance.checkInRequests.removeListener(
+      _openCheckInForm,
+    );
     _api.close();
     _fullNameController.dispose();
     _registerDobController.dispose();
     _contactController.dispose();
     _lookupCodeController.dispose();
     _lookupDobController.dispose();
-    _queueCodeController.dispose();
-    _queueDobController.dispose();
-    _queueTokenController.dispose();
-    _queueDateController.dispose();
     super.dispose();
   }
 
@@ -72,11 +127,8 @@ class _PatientHomeScreenState extends State<PatientHomeScreen> {
       if (!mounted) return;
       setState(() {
         _clinics = clinics;
-        if (_selectedClinicCode == null ||
-            !_clinics.any((c) => c['clinicCode'] == _selectedClinicCode)) {
-          _selectedClinicCode = clinics.isEmpty
-              ? null
-              : clinics.first['clinicCode']?.toString();
+        if (!_clinics.any((c) => c['clinicCode'] == _selectedClinicCode)) {
+          _selectedClinicCode = null;
         }
         _loadingClinics = false;
       });
@@ -131,10 +183,8 @@ class _PatientHomeScreenState extends State<PatientHomeScreen> {
         _patientDateOfBirth = dob;
         _lookupCodeController.text = patient['patientCode']?.toString() ?? '';
         _lookupDobController.text = dob;
-        _queueCodeController.text = patient['patientCode']?.toString() ?? '';
-        _queueDobController.text = dob;
       });
-      _showMessage('Registration successful. Keep your patient code private.');
+      await _submitCheckIn();
     } catch (error) {
       _showMessage(error.toString());
     } finally {
@@ -158,10 +208,8 @@ class _PatientHomeScreenState extends State<PatientHomeScreen> {
       setState(() {
         _patient = patient;
         _patientDateOfBirth = dob;
-        _queueCodeController.text = patient['patientCode']?.toString() ?? '';
-        _queueDobController.text = dob;
       });
-      _showMessage('Patient profile verified. Select a clinic to check in.');
+      await _submitCheckIn();
     } catch (error) {
       _showMessage(error.toString());
     } finally {
@@ -170,6 +218,17 @@ class _PatientHomeScreenState extends State<PatientHomeScreen> {
   }
 
   Future<void> _checkIn() async {
+    setState(() => _busy = true);
+    try {
+      await _submitCheckIn();
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  // Checks the current patient into the selected clinic, then loads the live
+  // queue position and directions. Callers manage the busy flag.
+  Future<void> _submitCheckIn() async {
     final patient = _patient;
     final clinicCode = _selectedClinicCode;
     final dob = _patientDateOfBirth;
@@ -183,12 +242,14 @@ class _PatientHomeScreenState extends State<PatientHomeScreen> {
       return;
     }
 
-    setState(() => _busy = true);
     try {
       final data = await _api.checkIn(
         patientCode: patient['patientCode'].toString(),
         dateOfBirth: dob,
         clinicCode: clinicCode,
+        arrivalMethod: _openedFromArrivalNotification
+            ? 'GEOFENCE_PROMPT'
+            : 'MANUAL',
       );
       final ticket = Map<String, dynamic>.from(data['ticket'] as Map);
       final clinic = Map<String, dynamic>.from(data['clinic'] as Map);
@@ -198,21 +259,24 @@ class _PatientHomeScreenState extends State<PatientHomeScreen> {
         _ticket = ticket;
         _ticketClinic = clinic;
         _queueStatusResult = null;
-        _queueTokenController.text = ticket['tokenNumber']?.toString() ?? '';
-        _queueDateController.text = ticket['queueDate']?.toString() ?? '';
+        _openedFromArrivalNotification = false;
         _selectedTab = 1;
       });
       _showMessage('Check-in completed. Your queue ticket is ready.');
+      await _refreshQueueStatus(silent: true);
     } catch (error) {
       if (error is ApiException &&
           error.data?['code'] == 'ACTIVE_QUEUE_EXISTS' &&
           error.data?['ticket'] is Map) {
-        final existingTicket =
-            Map<String, dynamic>.from(error.data!['ticket'] as Map);
-        final selectedClinic = _clinics.cast<Map<String, dynamic>?>().firstWhere(
-          (clinic) => clinic?['clinicCode'] == clinicCode,
-          orElse: () => null,
+        final existingTicket = Map<String, dynamic>.from(
+          error.data!['ticket'] as Map,
         );
+        final selectedClinic = _clinics
+            .cast<Map<String, dynamic>?>()
+            .firstWhere(
+              (clinic) => clinic?['clinicCode'] == clinicCode,
+              orElse: () => null,
+            );
         if (!mounted) return;
         setState(() {
           _ticket = existingTicket;
@@ -220,45 +284,27 @@ class _PatientHomeScreenState extends State<PatientHomeScreen> {
               ? <String, dynamic>{'clinicName': existingTicket['clinicName']}
               : selectedClinic;
           _queueStatusResult = null;
-          _queueTokenController.text =
-              existingTicket['tokenNumber']?.toString() ?? '';
-          _queueDateController.text =
-              existingTicket['queueDate']?.toString() ?? '';
           _selectedTab = 1;
         });
         _showMessage(error.message);
+        await _refreshQueueStatus(silent: true);
       } else {
         _showMessage(error.toString());
       }
-    } finally {
-      if (mounted) setState(() => _busy = false);
     }
   }
 
-  Future<void> _refreshQueueStatus({bool fromForm = false}) async {
-    String code;
-    String dob;
-    String token;
-    String queueDate;
-
-    if (fromForm || _ticket == null || _patient == null) {
-      if (!_queueLookupFormKey.currentState!.validate()) return;
-      code = _queueCodeController.text.trim();
-      dob = _queueDobController.text.trim();
-      token = _queueTokenController.text.trim();
-      queueDate = _queueDateController.text.trim();
-    } else {
-      code = _patient!['patientCode']?.toString() ?? '';
-      dob = _patientDateOfBirth ?? '';
-      token = _ticket!['tokenNumber']?.toString() ?? '';
-      queueDate = _ticket!['queueDate']?.toString() ?? '';
-      if (code.isEmpty || dob.isEmpty || token.isEmpty || queueDate.isEmpty) {
-        _showMessage('Queue details are incomplete. Enter the ticket details below.');
-        return;
-      }
+  Future<void> _refreshQueueStatus({bool silent = false}) async {
+    final code = _patient?['patientCode']?.toString() ?? '';
+    final dob = _patientDateOfBirth ?? '';
+    final token = _ticket?['tokenNumber']?.toString() ?? '';
+    final queueDate = _ticket?['queueDate']?.toString() ?? '';
+    if (code.isEmpty || dob.isEmpty || token.isEmpty || queueDate.isEmpty) {
+      if (!silent) _showMessage('No queue ticket yet. Check in first.');
+      return;
     }
 
-    setState(() => _busy = true);
+    if (!silent) setState(() => _busy = true);
     try {
       final data = await _api.getPatientQueueStatus(
         patientCode: code,
@@ -274,35 +320,12 @@ class _PatientHomeScreenState extends State<PatientHomeScreen> {
         _ticket = ticket;
         _ticketClinic = clinic;
         _queueStatusResult = data;
-        _queueCodeController.text = code;
-        _queueDobController.text = dob;
-        _queueTokenController.text = token;
-        _queueDateController.text = queueDate;
       });
-      _showMessage('Queue status updated.');
+      if (!silent) _showMessage('Queue status updated.');
     } catch (error) {
-      _showMessage(error.toString());
+      if (!silent) _showMessage(error.toString());
     } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
-
-  Future<void> _loadGuidance() async {
-    final code = _selectedClinicCode;
-    if (code == null || code.isEmpty) {
-      _showMessage('Select an active clinic first.');
-      return;
-    }
-
-    setState(() => _busy = true);
-    try {
-      final result = await _api.getClinicGuidance(code);
-      if (!mounted) return;
-      setState(() => _guidanceResult = result);
-    } catch (error) {
-      _showMessage(error.toString());
-    } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted && !silent) setState(() => _busy = false);
     }
   }
 
@@ -313,510 +336,631 @@ class _PatientHomeScreenState extends State<PatientHomeScreen> {
       _ticket = null;
       _ticketClinic = null;
       _queueStatusResult = null;
-      _guidanceResult = null;
       _fullNameController.clear();
       _registerDobController.clear();
       _contactController.clear();
       _lookupCodeController.clear();
       _lookupDobController.clear();
-      _queueCodeController.clear();
-      _queueDobController.clear();
-      _queueTokenController.clear();
-      _queueDateController.clear();
     });
     _showMessage('Patient details cleared from this app session.');
   }
 
+  // ---------------------------------------------------------------------------
+  // Presentation. Everything below only lays out the state above; it calls the
+  // same handlers (_registerPatient, _lookupPatient, _checkIn,
+  // _refreshQueueStatus, _loadClinics, _clearPatientSession) as before.
+
+  /// How far the first card overlaps the bottom of the header.
+  static const double _headerOverlap = 64;
+
+  double _headerHeight(BuildContext context) {
+    final media = MediaQuery.of(context);
+    final body = (media.size.height * 0.30).clamp(240.0, 300.0);
+    return body + media.padding.top;
+  }
+
+  String get _firstName => (_patient?['fullName']?.toString() ?? '')
+      .trim()
+      .split(RegExp(r'\s+'))
+      .first;
+
+  ({String title, String subtitle}) get _headerText {
+    if (_selectedTab == 1) {
+      return (
+        title: 'Your queue status',
+        subtitle: "We'll keep you updated while you wait.",
+      );
+    }
+    if (_patient != null) {
+      return (
+        title: _firstName.isEmpty ? 'Hello!' : 'Hello, $_firstName!',
+        subtitle: 'Choose your clinic and confirm your check-in.',
+      );
+    }
+    return (
+      title: 'Welcome to EVMC OPD',
+      subtitle: 'Register or verify, then check in to a clinic.',
+    );
+  }
+
+  Map<String, dynamic>? get _liveTicket {
+    final statusResult = _queueStatusResult;
+    return statusResult?['ticket'] is Map
+        ? Map<String, dynamic>.from(statusResult!['ticket'] as Map)
+        : _ticket;
+  }
+
+  Map<String, dynamic>? get _liveClinic {
+    final statusResult = _queueStatusResult;
+    return statusResult?['clinic'] is Map
+        ? Map<String, dynamic>.from(statusResult!['clinic'] as Map)
+        : _ticketClinic;
+  }
+
   @override
   Widget build(BuildContext context) {
-    final titles = <String>['Patient Check-in', 'My Queue', 'Clinic Guide'];
-
-    return Scaffold(
-      appBar: AppBar(
-        title: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            const Text('Q-Guide', style: TextStyle(fontWeight: FontWeight.bold)),
-            Text(
-              titles[_selectedTab],
-              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.normal),
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: SystemUiOverlayStyle.light,
+      child: Scaffold(
+        body: IndexedStack(
+          index: _selectedTab,
+          children: <Widget>[_buildCheckInTab(), _buildQueueTab()],
+        ),
+        bottomNavigationBar: NavigationBar(
+          selectedIndex: _selectedTab,
+          onDestinationSelected: (index) =>
+              setState(() => _selectedTab = index),
+          destinations: const <NavigationDestination>[
+            NavigationDestination(
+              icon: Icon(Icons.how_to_reg_outlined),
+              selectedIcon: Icon(Icons.how_to_reg),
+              label: 'Check-in',
+            ),
+            NavigationDestination(
+              icon: Icon(Icons.confirmation_number_outlined),
+              selectedIcon: Icon(Icons.confirmation_number),
+              label: 'My Queue',
             ),
           ],
         ),
-        actions: <Widget>[
-          IconButton(
-            tooltip: 'Refresh clinics',
-            onPressed: _busy ? null : _loadClinics,
-            icon: const Icon(Icons.refresh),
-          ),
-        ],
-      ),
-      body: SafeArea(
-        child: IndexedStack(
-          index: _selectedTab,
-          children: <Widget>[
-            _buildCheckInTab(),
-            _buildQueueTab(),
-            _buildGuideTab(),
-          ],
-        ),
-      ),
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: _selectedTab,
-        onDestinationSelected: (index) => setState(() => _selectedTab = index),
-        destinations: const <NavigationDestination>[
-          NavigationDestination(
-            icon: Icon(Icons.how_to_reg_outlined),
-            selectedIcon: Icon(Icons.how_to_reg),
-            label: 'Check-in',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.confirmation_number_outlined),
-            selectedIcon: Icon(Icons.confirmation_number),
-            label: 'My Queue',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.location_on_outlined),
-            selectedIcon: Icon(Icons.location_on),
-            label: 'Clinic Guide',
-          ),
-        ],
       ),
     );
   }
 
-  Widget _buildCheckInTab() {
+  /// Header photo plus the tab's cards, with the first card overlapping the
+  /// header's curved edge.
+  Widget _tabPage({required List<Widget> children}) {
+    final header = _headerText;
     return ListView(
-      padding: const EdgeInsets.all(16),
+      padding: EdgeInsets.zero,
       children: <Widget>[
-        _welcomeCard(),
-        const SizedBox(height: 16),
-        if (_clinicError != null) _errorCard(_clinicError!),
-        if (_patient == null) ...<Widget>[
-          _sectionTitle('New patient'),
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Form(
-                key: _registerFormKey,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: <Widget>[
-                    const Text(
-                      'Create a basic patient profile. Your patient code will be generated after registration.',
-                    ),
-                    const SizedBox(height: 14),
-                    TextFormField(
-                      controller: _fullNameController,
-                      textCapitalization: TextCapitalization.words,
-                      decoration: const InputDecoration(
-                        labelText: 'Full name',
-                        prefixIcon: Icon(Icons.person_outline),
-                      ),
-                      validator: (value) {
-                        final error = _validateRequired(value, 'Full name');
-                        if (error != null) return error;
-                        if (value!.trim().length < 2 || value.trim().length > 150) {
-                          return 'Enter a name between 2 and 150 characters.';
-                        }
-                        return null;
-                      },
-                    ),
-                    const SizedBox(height: 12),
-                    TextFormField(
-                      controller: _registerDobController,
-                      keyboardType: TextInputType.datetime,
-                      decoration: const InputDecoration(
-                        labelText: 'Date of birth',
-                        hintText: 'YYYY-MM-DD',
-                        prefixIcon: Icon(Icons.calendar_today_outlined),
-                      ),
-                      validator: _validateDate,
-                    ),
-                    const SizedBox(height: 12),
-                    TextFormField(
-                      controller: _contactController,
-                      keyboardType: TextInputType.phone,
-                      decoration: const InputDecoration(
-                        labelText: 'Contact number (optional)',
-                        prefixIcon: Icon(Icons.phone_outlined),
-                      ),
-                    ),
-                    const SizedBox(height: 16),
-                    FilledButton.icon(
-                      onPressed: _busy ? null : _registerPatient,
-                      icon: _busy
-                          ? const SizedBox(
-                              width: 18,
-                              height: 18,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            )
-                          : const Icon(Icons.person_add_alt_1),
-                      label: const Text('Register patient'),
-                    ),
-                  ],
-                ),
-              ),
+        QGuideHeader(
+          title: header.title,
+          subtitle: header.subtitle,
+          height: _headerHeight(context),
+          bottomInset: _headerOverlap,
+          onRefresh: _busy ? null : _loadClinics,
+          refreshTooltip: 'Refresh clinics',
+        ),
+        Transform.translate(
+          offset: const Offset(0, -_headerOverlap),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: children,
             ),
           ),
-          const SizedBox(height: 18),
-          _sectionTitle('Returning patient'),
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Form(
-                key: _lookupFormKey,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: <Widget>[
-                    const Text('Verify your existing profile using your patient code and date of birth.'),
-                    const SizedBox(height: 14),
-                    TextFormField(
-                      controller: _lookupCodeController,
-                      textCapitalization: TextCapitalization.characters,
-                      decoration: const InputDecoration(
-                        labelText: 'Patient code',
-                        prefixIcon: Icon(Icons.badge_outlined),
-                      ),
-                      validator: (value) => _validateRequired(value, 'Patient code'),
-                    ),
-                    const SizedBox(height: 12),
-                    TextFormField(
-                      controller: _lookupDobController,
-                      keyboardType: TextInputType.datetime,
-                      decoration: const InputDecoration(
-                        labelText: 'Date of birth',
-                        hintText: 'YYYY-MM-DD',
-                        prefixIcon: Icon(Icons.calendar_today_outlined),
-                      ),
-                      validator: _validateDate,
-                    ),
-                    const SizedBox(height: 16),
-                    OutlinedButton.icon(
-                      onPressed: _busy ? null : _lookupPatient,
-                      icon: const Icon(Icons.verified_user_outlined),
-                      label: const Text('Verify existing patient'),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-        ] else ...<Widget>[
-          _patientCard(),
-          const SizedBox(height: 16),
-          _sectionTitle('Select OPD clinic'),
-          _clinicSelector(),
-          const SizedBox(height: 16),
-          FilledButton.icon(
-            onPressed: _busy ? null : _checkIn,
-            icon: _busy
-                ? const SizedBox(
-                    height: 18,
-                    width: 18,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : const Icon(Icons.check_circle_outline),
-            label: const Text('Confirm check-in'),
-          ),
-          const SizedBox(height: 8),
-          OutlinedButton.icon(
-            onPressed: _busy ? null : _clearPatientSession,
-            icon: const Icon(Icons.logout),
-            label: const Text('Clear patient details'),
-          ),
-          const SizedBox(height: 8),
-          const Text(
-            'This development version uses manual check-in. Geofencing and arrival notifications are added in Step 10.',
-            style: TextStyle(color: Colors.black54, fontSize: 12),
-          ),
-        ],
+        ),
       ],
     );
   }
 
-  Widget _buildQueueTab() {
-    final ticket = _ticket;
-    final statusResult = _queueStatusResult;
-    final liveTicket = statusResult?['ticket'] is Map
-        ? Map<String, dynamic>.from(statusResult!['ticket'] as Map)
-        : ticket;
-    final liveClinic = statusResult?['clinic'] is Map
-        ? Map<String, dynamic>.from(statusResult!['clinic'] as Map)
-        : _ticketClinic;
+  Widget _busySpinner() {
+    return const SizedBox(
+      width: 18,
+      height: 18,
+      child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+    );
+  }
 
-    return ListView(
-      padding: const EdgeInsets.all(16),
-      children: <Widget>[
-        _sectionTitle('Your queue ticket'),
-        if (liveTicket != null) ...<Widget>[
-          _ticketCard(liveTicket, liveClinic),
-          if (statusResult?['guidance'] != null) ...<Widget>[
-            const SizedBox(height: 12),
-            _infoCard(
-              title: 'Clinic directions',
-              body: statusResult!['guidance'].toString(),
-              icon: Icons.directions_outlined,
-            ),
-          ],
-          if (liveTicket['position'] != null) ...<Widget>[
-            const SizedBox(height: 12),
-            _infoCard(
-              title: 'Queue position',
-              body: 'Your position is ${liveTicket['position']}. This is based on waiting tickets and can change as staff update the queue.',
-              icon: Icons.format_list_numbered,
-            ),
-          ],
+  // ---------------------------------------------------------------- Check-in
+
+  Widget _buildCheckInTab() {
+    final alerts = <Widget>[
+      if (_arrivalAlertsNeedPermission) ...<Widget>[
+        const SizedBox(height: 16),
+        _arrivalAlertsCard(),
+      ],
+      if (_clinicError != null) ...<Widget>[
+        const SizedBox(height: 16),
+        _errorCard(_clinicError!),
+      ],
+    ];
+
+    if (_patient == null) {
+      return _tabPage(
+        children: <Widget>[
+          _welcomeCard(),
+          ...alerts,
           const SizedBox(height: 16),
-          FilledButton.icon(
-            onPressed: _busy ? null : () => _refreshQueueStatus(),
-            icon: const Icon(Icons.refresh),
-            label: const Text('Refresh queue status'),
-          ),
-        ] else ...<Widget>[
-          const Card(
-            child: Padding(
-              padding: EdgeInsets.all(16),
-              child: Text(
-                'After check-in, your queue ticket will appear here. You can also enter your ticket details below to look up its current status.',
-              ),
-            ),
-          ),
-        ],
-        const SizedBox(height: 18),
-        _sectionTitle('Look up a ticket'),
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(16),
+          QCard(
             child: Form(
-              key: _queueLookupFormKey,
+              key: _registerFormKey,
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: <Widget>[
+                  const CardHeading(
+                    icon: Icons.person_add_alt_1_outlined,
+                    title: 'New patient',
+                    subtitle: 'Enter your details and choose the clinic you are visiting. Your patient code and queue ticket will be generated after you submit.',
+                  ),
+                  const SizedBox(height: 18),
                   TextFormField(
-                    controller: _queueCodeController,
-                    textCapitalization: TextCapitalization.characters,
-                    decoration: const InputDecoration(labelText: 'Patient code'),
-                    validator: (value) => _validateRequired(value, 'Patient code'),
+                    controller: _fullNameController,
+                    textCapitalization: TextCapitalization.words,
+                    decoration: const InputDecoration(
+                      labelText: 'Full name',
+                      prefixIcon: Icon(Icons.person_outline),
+                    ),
+                    validator: (value) {
+                      final error = _validateRequired(value, 'Full name');
+                      if (error != null) return error;
+                      if (value!.trim().length < 2 ||
+                          value.trim().length > 150) {
+                        return 'Enter a name between 2 and 150 characters.';
+                      }
+                      return null;
+                    },
                   ),
                   const SizedBox(height: 12),
                   TextFormField(
-                    controller: _queueDobController,
+                    controller: _registerDobController,
                     keyboardType: TextInputType.datetime,
                     decoration: const InputDecoration(
                       labelText: 'Date of birth',
                       hintText: 'YYYY-MM-DD',
+                      prefixIcon: Icon(Icons.calendar_today_outlined),
                     ),
                     validator: _validateDate,
                   ),
                   const SizedBox(height: 12),
                   TextFormField(
-                    controller: _queueTokenController,
-                    textCapitalization: TextCapitalization.characters,
-                    decoration: const InputDecoration(labelText: 'Queue ticket number'),
-                    validator: (value) => _validateRequired(value, 'Queue ticket number'),
-                  ),
-                  const SizedBox(height: 12),
-                  TextFormField(
-                    controller: _queueDateController,
-                    keyboardType: TextInputType.datetime,
+                    controller: _contactController,
+                    keyboardType: TextInputType.phone,
                     decoration: const InputDecoration(
-                      labelText: 'Queue date',
-                      hintText: 'YYYY-MM-DD',
+                      labelText: 'Contact number (optional)',
+                      prefixIcon: Icon(Icons.phone_outlined),
                     ),
-                    validator: _validateDate,
                   ),
-                  const SizedBox(height: 16),
-                  OutlinedButton.icon(
-                    onPressed: _busy ? null : () => _refreshQueueStatus(fromForm: true),
-                    icon: const Icon(Icons.search),
-                    label: const Text('Look up queue status'),
+                  const SizedBox(height: 12),
+                  _clinicDropdown(),
+                  const SizedBox(height: 18),
+                  FilledButton.icon(
+                    onPressed: _busy ? null : _registerPatient,
+                    icon: _busy
+                        ? _busySpinner()
+                        : const Icon(Icons.person_add_alt_1),
+                    label: const Text('Register and check in'),
                   ),
                 ],
               ),
             ),
           ),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildGuideTab() {
-    final guidance = _guidanceResult;
-    final location = guidance?['location'];
-
-    return ListView(
-      padding: const EdgeInsets.all(16),
-      children: <Widget>[
-        _infoCard(
-          title: 'Clinic guidance',
-          body: 'Select an active OPD clinic to view its configured floor, room, and directions. This app does not provide diagnosis or medical triage.',
-          icon: Icons.assistant_outlined,
-        ),
-        const SizedBox(height: 16),
-        _clinicSelector(),
-        const SizedBox(height: 12),
-        FilledButton.icon(
-          onPressed: _busy ? null : _loadGuidance,
-          icon: _busy
-              ? const SizedBox(
-                  width: 18,
-                  height: 18,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                )
-              : const Icon(Icons.directions),
-          label: const Text('Get clinic directions'),
-        ),
-        if (guidance != null) ...<Widget>[
           const SizedBox(height: 16),
-          _infoCard(
-            title: guidance['clinicName']?.toString() ?? 'Selected clinic',
-            body: guidance['message']?.toString() ?? 'No guidance message was provided.',
-            icon: Icons.location_on_outlined,
-          ),
-          if (location is Map) ...<Widget>[
-            const SizedBox(height: 12),
-            _infoCard(
-              title: 'Location details',
-              body: <String>[
-                if (location['buildingName'] != null && location['buildingName'].toString().isNotEmpty)
-                  'Building: ${location['buildingName']}',
-                if (location['floorLabel'] != null && location['floorLabel'].toString().isNotEmpty)
-                  'Floor: ${location['floorLabel']}',
-                if (location['roomNumber'] != null && location['roomNumber'].toString().isNotEmpty)
-                  'Room: ${location['roomNumber']}',
-                if (location['directions'] != null && location['directions'].toString().isNotEmpty)
-                  location['directions'].toString(),
-              ].join('\n'),
-              icon: Icons.apartment_outlined,
+          QCard(
+            child: Form(
+              key: _lookupFormKey,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  const CardHeading(
+                    icon: Icons.badge_outlined,
+                    title: 'Returning patient',
+                    subtitle: 'Verify your profile with your patient code and date of birth, then choose the clinic you are visiting.',
+                  ),
+                  const SizedBox(height: 18),
+                  TextFormField(
+                    controller: _lookupCodeController,
+                    textCapitalization: TextCapitalization.characters,
+                    decoration: const InputDecoration(
+                      labelText: 'Patient code',
+                      prefixIcon: Icon(Icons.badge_outlined),
+                    ),
+                    validator: (value) =>
+                        _validateRequired(value, 'Patient code'),
+                  ),
+                  const SizedBox(height: 12),
+                  TextFormField(
+                    controller: _lookupDobController,
+                    keyboardType: TextInputType.datetime,
+                    decoration: const InputDecoration(
+                      labelText: 'Date of birth',
+                      hintText: 'YYYY-MM-DD',
+                      prefixIcon: Icon(Icons.calendar_today_outlined),
+                    ),
+                    validator: _validateDate,
+                  ),
+                  const SizedBox(height: 12),
+                  _clinicDropdown(),
+                  const SizedBox(height: 18),
+                  OutlinedButton.icon(
+                    onPressed: _busy ? null : _lookupPatient,
+                    icon: const Icon(Icons.verified_user_outlined),
+                    label: const Text('Verify and check in'),
+                  ),
+                ],
+              ),
             ),
-          ],
+          ),
+          const SizedBox(height: 8),
         ],
+      );
+    }
+
+    return _tabPage(
+      children: <Widget>[
+        _patientCard(),
+        ...alerts,
         const SizedBox(height: 16),
-        const Text(
-          'Directions depend on the clinic configuration stored in the database. Demo room information must be verified by EVMC before real-world use.',
-          style: TextStyle(color: Colors.black54, fontSize: 12),
+        QCard(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              const CardHeading(
+                icon: Icons.local_hospital_outlined,
+                title: 'Check in to a clinic',
+                subtitle: 'Choose the clinic you are visiting.',
+              ),
+              const SizedBox(height: 16),
+              _clinicSelector(),
+              const SizedBox(height: 18),
+              FilledButton.icon(
+                onPressed: _busy ? null : _checkIn,
+                icon: _busy
+                    ? _busySpinner()
+                    : const Icon(Icons.check_circle_outline),
+                label: const Text('Confirm check-in'),
+              ),
+              const SizedBox(height: 10),
+              OutlinedButton.icon(
+                onPressed: _busy ? null : _clearPatientSession,
+                icon: const Icon(Icons.logout),
+                label: const Text('Clear patient details'),
+              ),
+            ],
+          ),
         ),
+        const SizedBox(height: 16),
+        const InfoBanner(
+          icon: Icons.lock_outline_rounded,
+          child: Text(
+            'You can check in here at any time. Your location stays on this phone and is not sent to Q-Guide.',
+          ),
+        ),
+        const SizedBox(height: 8),
       ],
     );
   }
 
   Widget _welcomeCard() {
-    return Card(
-      color: const Color(0xFFE8F4F7),
-      child: Padding(
-        padding: const EdgeInsets.all(18),
-        child: Row(
-          children: <Widget>[
-            const CircleAvatar(
-              radius: 26,
-              backgroundColor: Color(0xFF16324F),
-              child: Icon(Icons.local_hospital_outlined, color: Colors.white, size: 28),
-            ),
-            const SizedBox(width: 14),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: const <Widget>[
-                  Text('Welcome to Q-Guide', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-                  SizedBox(height: 4),
-                  Text('Check in, receive a queue ticket, and view clinic directions.'),
-                ],
-              ),
-            ),
-          ],
-        ),
+    return const QCard(
+      radius: 24,
+      padding: EdgeInsets.all(20),
+      child: CardHeading(
+        icon: Icons.local_hospital_outlined,
+        title: 'Welcome to Q-Guide',
+        subtitle: 'Outpatient Department (OPD) check-in. Get your queue ticket in a few steps.',
+      ),
+    );
+  }
+
+  Widget _arrivalAlertsCard() {
+    return QCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          const CardHeading(
+            icon: Icons.notifications_active_outlined,
+            title: 'Get notified when you arrive',
+            subtitle: 'Q-Guide can notify you to check in when you reach the hospital, even when the app is closed. Allow notifications, then choose "Allow all the time" for location. Your location stays on this phone and is not sent to Q-Guide.',
+          ),
+          const SizedBox(height: 16),
+          FilledButton.icon(
+            onPressed: _turnOnArrivalAlerts,
+            icon: const Icon(Icons.notifications_active_outlined),
+            label: const Text('Turn on arrival alerts'),
+          ),
+        ],
       ),
     );
   }
 
   Widget _patientCard() {
     final patient = _patient!;
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            const Row(
+    return QCard(
+      radius: 24,
+      padding: const EdgeInsets.all(20),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+            decoration: BoxDecoration(
+              color: const Color(0xFFE2F6EA),
+              borderRadius: BorderRadius.circular(999),
+            ),
+            child: const Row(
+              mainAxisSize: MainAxisSize.min,
               children: <Widget>[
-                Icon(Icons.verified_user, color: Colors.green),
-                SizedBox(width: 8),
-                Text('Patient profile verified', style: TextStyle(fontWeight: FontWeight.bold)),
+                Icon(
+                  Icons.verified_rounded,
+                  color: Color(0xFF1B7F4B),
+                  size: 16,
+                ),
+                SizedBox(width: 5),
+                Text(
+                  'Profile verified',
+                  style: TextStyle(
+                    color: Color(0xFF1B7F4B),
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
               ],
             ),
-            const SizedBox(height: 12),
-            Text(patient['fullName']?.toString() ?? 'Patient', style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-            const SizedBox(height: 4),
-            SelectableText('Patient code: ${patient['patientCode'] ?? ''}'),
-            const SizedBox(height: 8),
-            const Text(
-              'Keep this code private. This prototype holds the verified profile in memory only for the current app session.',
-              style: TextStyle(fontSize: 12, color: Colors.black54),
+          ),
+          const SizedBox(height: 12),
+          Text(
+            patient['fullName']?.toString() ?? 'Patient',
+            style: const TextStyle(
+              fontSize: 20,
+              fontWeight: FontWeight.w700,
+              color: QGuideColors.navy,
             ),
-          ],
-        ),
+          ),
+          const SizedBox(height: 10),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            decoration: BoxDecoration(
+              color: QGuideColors.background,
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                const Text(
+                  'PATIENT CODE',
+                  style: TextStyle(
+                    fontSize: 10.5,
+                    letterSpacing: 1.2,
+                    fontWeight: FontWeight.w600,
+                    color: QGuideColors.muted,
+                  ),
+                ),
+                SelectableText(
+                  '${patient['patientCode'] ?? ''}',
+                  style: const TextStyle(
+                    fontSize: 17,
+                    fontWeight: FontWeight.w700,
+                    color: QGuideColors.teal,
+                    letterSpacing: 0.5,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 10),
+          const Text(
+            'Keep this code private. This prototype holds the verified profile in memory only for the current app session.',
+            style: TextStyle(fontSize: 12, color: QGuideColors.muted),
+          ),
+        ],
       ),
     );
   }
 
   Widget _clinicSelector() {
     if (_loadingClinics) {
-      return const Card(
-        child: Padding(
-          padding: EdgeInsets.all(20),
-          child: Center(child: CircularProgressIndicator()),
-        ),
+      return const Padding(
+        padding: EdgeInsets.all(16),
+        child: Center(child: CircularProgressIndicator()),
       );
     }
     if (_clinics.isEmpty) {
-      return Card(
-        child: Padding(
-          padding: const EdgeInsets.all(16),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: <Widget>[
-              Text(_clinicError ?? 'No active clinics were returned by the API.'),
-              const SizedBox(height: 8),
-              OutlinedButton.icon(
-                onPressed: _busy ? null : _loadClinics,
-                icon: const Icon(Icons.refresh),
-                label: const Text('Refresh clinics'),
-              ),
-            ],
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Text(
+            _clinicError ?? 'No active clinics were returned by the API.',
+            style: const TextStyle(color: QGuideColors.muted),
           ),
-        ),
+          const SizedBox(height: 10),
+          OutlinedButton.icon(
+            onPressed: _busy ? null : _loadClinics,
+            icon: const Icon(Icons.refresh),
+            label: const Text('Refresh clinics'),
+          ),
+        ],
+      );
+    }
+    return _clinicDropdown();
+  }
+
+  Widget _clinicDropdown() {
+    if (_loadingClinics) {
+      return const Padding(
+        padding: EdgeInsets.all(12),
+        child: Center(child: CircularProgressIndicator()),
       );
     }
 
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: DropdownButtonFormField<String>(
-          value: _clinics.any((clinic) => clinic['clinicCode'] == _selectedClinicCode)
-              ? _selectedClinicCode
-              : null,
-          isExpanded: true,
-          decoration: const InputDecoration(
-            labelText: 'Choose OPD clinic',
-            prefixIcon: Icon(Icons.local_hospital_outlined),
-          ),
-          items: _clinics.map((clinic) {
-            final code = clinic['clinicCode']?.toString() ?? '';
-            final name = clinic['clinicName']?.toString() ?? code;
-            return DropdownMenuItem<String>(
-              value: code,
-              child: Text('$name ($code)', overflow: TextOverflow.ellipsis),
-            );
-          }).toList(),
-          onChanged: _busy ? null : (value) {
-            setState(() {
-              _selectedClinicCode = value;
-              _guidanceResult = null;
-            });
-          },
-        ),
+    return DropdownButtonFormField<String>(
+      value:
+          _clinics.any((clinic) => clinic['clinicCode'] == _selectedClinicCode)
+          ? _selectedClinicCode
+          : null,
+      isExpanded: true,
+      borderRadius: BorderRadius.circular(14),
+      dropdownColor: Colors.white,
+      decoration: const InputDecoration(
+        labelText: 'Choose OPD clinic',
+        prefixIcon: Icon(Icons.local_hospital_outlined),
       ),
+      items: _clinics.map((clinic) {
+        final code = clinic['clinicCode']?.toString() ?? '';
+        final name = clinic['clinicName']?.toString() ?? code;
+        return DropdownMenuItem<String>(
+          value: code,
+          child: Text('$name ($code)', overflow: TextOverflow.ellipsis),
+        );
+      }).toList(),
+      validator: (value) => value == null || value.isEmpty
+          ? 'Choose the clinic you are visiting.'
+          : null,
+      onChanged: _busy
+          ? null
+          : (value) {
+              setState(() => _selectedClinicCode = value);
+            },
+    );
+  }
+
+  Widget _errorCard(String message) {
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: const Color(0xFFFFF1F0),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: const Color(0xFFF5C9C5)),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          const Icon(Icons.error_outline_rounded, color: Color(0xFF9D2525)),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              message,
+              style: const TextStyle(color: Color(0xFF9D2525), fontSize: 13),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ---------------------------------------------------------------- My Queue
+
+  Widget _buildQueueTab() {
+    final ticket = _liveTicket;
+
+    if (ticket == null) {
+      return _tabPage(
+        children: <Widget>[
+          QCard(
+            radius: 24,
+            padding: const EdgeInsets.fromLTRB(22, 28, 22, 22),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                Center(
+                  child: Container(
+                    width: 64,
+                    height: 64,
+                    decoration: const BoxDecoration(
+                      color: QGuideColors.infoBackground,
+                      shape: BoxShape.circle,
+                    ),
+                    child: const Icon(
+                      Icons.confirmation_number_outlined,
+                      color: QGuideColors.teal,
+                      size: 30,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 14),
+                const Text(
+                  'No ticket yet',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    fontSize: 18,
+                    fontWeight: FontWeight.w700,
+                    color: QGuideColors.navy,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                const Text(
+                  'After check-in, your queue ticket will appear here.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: QGuideColors.muted, fontSize: 13),
+                ),
+                const SizedBox(height: 20),
+                FilledButton.icon(
+                  onPressed: () => setState(() => _selectedTab = 0),
+                  icon: const Icon(Icons.how_to_reg),
+                  label: const Text('Go to check-in'),
+                ),
+              ],
+            ),
+          ),
+        ],
+      );
+    }
+
+    return _tabPage(
+      children: <Widget>[
+        _ticketCard(ticket, _liveClinic),
+        const SizedBox(height: 22),
+        const Padding(
+          padding: EdgeInsets.only(left: 4, bottom: 10),
+          child: Text(
+            'Quick actions',
+            style: TextStyle(
+              fontSize: 16,
+              fontWeight: FontWeight.w700,
+              color: QGuideColors.navy,
+            ),
+          ),
+        ),
+        Row(
+          children: <Widget>[
+            Expanded(
+              child: QuickActionCard(
+                icon: Icons.how_to_reg_outlined,
+                label: 'Check-in',
+                onTap: () => setState(() => _selectedTab = 0),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: QuickActionCard(
+                icon: Icons.refresh_rounded,
+                label: 'Refresh',
+                onTap: _busy ? null : () => _refreshQueueStatus(),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: QuickActionCard(
+                icon: Icons.local_hospital_outlined,
+                label: 'Clinics',
+                onTap: _busy ? null : _loadClinics,
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 20),
+        const InfoBanner(
+          icon: Icons.campaign_outlined,
+          title: 'Please stay near the OPD',
+          child: Text(
+            'Keep this screen open and listen for your number. Tap Refresh to update your status.',
+          ),
+        ),
+        const SizedBox(height: 8),
+      ],
     );
   }
 
@@ -826,72 +970,171 @@ class _PatientHomeScreenState extends State<PatientHomeScreen> {
   ) {
     final status = ticket['status']?.toString() ?? 'UNKNOWN';
     final token = ticket['tokenNumber']?.toString() ?? 'Ticket pending';
-    final clinicName = clinic?['clinicName']?.toString() ??
-        ticket['clinicName']?.toString() ?? 'OPD clinic';
+    final clinicName =
+        clinic?['clinicName']?.toString() ??
+        ticket['clinicName']?.toString() ??
+        'OPD clinic';
+    final position = int.tryParse('${ticket['position'] ?? ''}');
+    final queueDate = _shortDate(ticket['queueDate']?.toString());
 
-    return Card(
-      color: const Color(0xFFEAF5F1),
-      child: Padding(
-        padding: const EdgeInsets.all(20),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.center,
-          children: <Widget>[
-            const Icon(Icons.confirmation_number, size: 38, color: Color(0xFF167D8D)),
-            const SizedBox(height: 8),
-            const Text('YOUR QUEUE NUMBER', style: TextStyle(fontSize: 12, letterSpacing: 1.2)),
-            const SizedBox(height: 4),
-            Text(token, style: const TextStyle(fontSize: 34, fontWeight: FontWeight.bold, color: Color(0xFF16324F))),
-            const SizedBox(height: 10),
-            Text(clinicName, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600), textAlign: TextAlign.center),
-            const SizedBox(height: 10),
-            Chip(label: Text(status.replaceAll('_', ' '))),
-            const SizedBox(height: 4),
-            Text('Queue date: ${ticket['queueDate'] ?? 'Not available'}'),
-          ],
-        ),
-      ),
-    );
-  }
+    // Only values the API actually returns are shown.
+    final stats = <StatTile>[
+      if (position != null)
+        StatTile(label: 'Your position', value: '#$position'),
+      if (position != null)
+        StatTile(label: 'Ahead of you', value: '${position - 1}'),
+      if (queueDate != null) StatTile(label: 'Queue date', value: queueDate),
+    ];
 
-  Widget _sectionTitle(String title) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
-      child: Text(title, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Color(0xFF16324F))),
-    );
-  }
-
-  Widget _infoCard({required String title, required String body, required IconData icon}) {
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            Icon(icon, color: const Color(0xFF167D8D), size: 26),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  Text(title, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
-                  const SizedBox(height: 6),
-                  Text(body.isEmpty ? 'No additional details configured.' : body),
-                ],
+    return QCard(
+      radius: 24,
+      padding: const EdgeInsets.fromLTRB(20, 20, 20, 20),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              const Expanded(
+                child: Text(
+                  'YOUR QUEUE NUMBER',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    letterSpacing: 1.6,
+                    fontWeight: FontWeight.w600,
+                    color: QGuideColors.muted,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              StatusPill(status: status),
+            ],
+          ),
+          const SizedBox(height: 6),
+          SizedBox(
+            width: double.infinity,
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerLeft,
+              child: Text(
+                token,
+                style: const TextStyle(
+                  fontSize: 56,
+                  fontWeight: FontWeight.w800,
+                  color: QGuideColors.navy,
+                  height: 1.1,
+                ),
               ),
             ),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            clinicName,
+            style: const TextStyle(
+              fontSize: 15,
+              fontWeight: FontWeight.w600,
+              color: QGuideColors.teal,
+            ),
+          ),
+          const SizedBox(height: 18),
+          _queueProgress(status),
+          if (stats.isNotEmpty) ...<Widget>[
+            const SizedBox(height: 16),
+            const Divider(height: 1, color: Color(0xFFE2E8F0)),
+            const SizedBox(height: 16),
+            Row(
+              children: <Widget>[
+                for (var i = 0; i < stats.length; i++) ...<Widget>[
+                  if (i > 0) const SizedBox(width: 8),
+                  Expanded(child: stats[i]),
+                ],
+              ],
+            ),
           ],
-        ),
+        ],
       ),
     );
   }
 
-  Widget _errorCard(String message) {
-    return Card(
-      color: const Color(0xFFFFF1F0),
-      child: Padding(
-        padding: const EdgeInsets.all(12),
-        child: Text(message, style: const TextStyle(color: Color(0xFF9D2525))),
-      ),
+  /// Waiting 25% → Called 50% → In service 75% → Done 100%.
+  Widget _queueProgress(String status) {
+    const steps = <String>['Waiting', 'Called', 'In service', 'Done'];
+    const order = <String>['WAITING', 'CALLED', 'IN_SERVICE', 'COMPLETED'];
+    final index = order.indexOf(status);
+    final inactive = index < 0;
+
+    return Column(
+      children: <Widget>[
+        ClipRRect(
+          borderRadius: BorderRadius.circular(99),
+          child: LinearProgressIndicator(
+            value: inactive ? 1 : (index + 1) / steps.length,
+            minHeight: 8,
+            backgroundColor: const Color(0xFFE2E8F0),
+            color: inactive
+                ? StatusPill.colorsFor(status).foreground
+                      .withValues(alpha: 0.35)
+                : QGuideColors.teal,
+          ),
+        ),
+        const SizedBox(height: 8),
+        if (inactive)
+          const Align(
+            alignment: Alignment.centerLeft,
+            child: Text(
+              'This ticket is no longer active.',
+              style: TextStyle(fontSize: 12, color: QGuideColors.muted),
+            ),
+          )
+        else
+          Row(
+            children: <Widget>[
+              for (var i = 0; i < steps.length; i++)
+                Expanded(
+                  child: Text(
+                    steps[i],
+                    textAlign: i == 0
+                        ? TextAlign.left
+                        : i == steps.length - 1
+                        ? TextAlign.right
+                        : TextAlign.center,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: i <= index
+                          ? FontWeight.w600
+                          : FontWeight.w400,
+                      color: i <= index
+                          ? QGuideColors.teal
+                          : QGuideColors.muted,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+      ],
     );
+  }
+
+  String? _shortDate(String? isoDate) {
+    final parsed = isoDate == null ? null : DateTime.tryParse(isoDate);
+    if (parsed == null) return isoDate;
+    const months = <String>[
+      'Jan',
+      'Feb',
+      'Mar',
+      'Apr',
+      'May',
+      'Jun',
+      'Jul',
+      'Aug',
+      'Sep',
+      'Oct',
+      'Nov',
+      'Dec',
+    ];
+    return '${months[parsed.month - 1]} ${parsed.day}';
   }
 }

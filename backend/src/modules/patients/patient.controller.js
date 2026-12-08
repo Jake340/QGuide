@@ -2,29 +2,8 @@ const {
     registerPatient,
     lookupPatient
 } = require("./patient.service");
-
-function isValidDateOfBirth(value) {
-    if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
-        return false;
-    }
-
-    const date = new Date(`${value}T00:00:00.000Z`);
-    if (Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== value) {
-        return false;
-    }
-
-    const today = new Date().toISOString().slice(0, 10);
-    return value <= today;
-}
-
-function validName(value) {
-    return typeof value === "string" && value.trim().length >= 2 && value.trim().length <= 150;
-}
-
-function validContactNumber(value) {
-    if (value === undefined || value === null || value === "") return true;
-    return typeof value === "string" && value.trim().length <= 30 && /^[0-9+()\-\s]{7,30}$/.test(value.trim());
-}
+const { isValidDateOfBirth } = require("../../utils/dates");
+const { validName, validContactNumber } = require("./patient.validation");
 
 async function register(req, res, next) {
     try {

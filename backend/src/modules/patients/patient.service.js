@@ -9,16 +9,16 @@ function makePatientCode() {
     return `QG-${crypto.randomBytes(12).toString("hex").toUpperCase()}`;
 }
 
-async function writePatientAudit(connection, action, patientId, details) {
+async function writePatientAudit(connection, actorUserId, action, patientId, details) {
     await connection.execute(
         `INSERT INTO audit_logs
             (actor_user_id, action, entity_type, entity_id, details_json)
-         VALUES (NULL, ?, 'PATIENT', ?, ?)`,
-        [action, patientId, JSON.stringify(details)]
+         VALUES (?, ?, 'PATIENT', ?, ?)`,
+        [actorUserId, action, patientId, JSON.stringify(details)]
     );
 }
 
-async function registerPatient({ fullName, dateOfBirth, contactNumber }) {
+async function registerPatient({ fullName, dateOfBirth, contactNumber, staffUserId = null }) {
     const cleanName = normalizeName(fullName);
     const identityKey = `${cleanName.toLocaleLowerCase("en-US")}|${dateOfBirth}`;
     // MySQL advisory-lock names are limited to 64 characters.
@@ -50,7 +50,7 @@ async function registerPatient({ fullName, dateOfBirth, contactNumber }) {
         // Name + DOB identifies a possible duplicate, not definitive proof
         // that two people are the same. Do not merge profiles automatically.
         const [matches] = await connection.execute(
-            `SELECT id
+            `SELECT id, patient_code, full_name, contact_number
              FROM patients
              WHERE full_name = ? AND date_of_birth = ?
              LIMIT 1
@@ -61,7 +61,15 @@ async function registerPatient({ fullName, dateOfBirth, contactNumber }) {
         if (matches.length > 0) {
             await connection.rollback();
             transactionStarted = false;
-            return { kind: "duplicate" };
+            // Only staff routes may show these details. Patient routes must not.
+            return {
+                kind: "duplicate",
+                existing: {
+                    patientCode: matches[0].patient_code,
+                    fullName: matches[0].full_name,
+                    contactNumber: matches[0].contact_number
+                }
+            };
         }
 
         let patientCode;
@@ -85,8 +93,8 @@ async function registerPatient({ fullName, dateOfBirth, contactNumber }) {
             }
         }
 
-        await writePatientAudit(connection, "PATIENT_PROFILE_CREATED", result.insertId, {
-            source: "MOBILE_REGISTRATION"
+        await writePatientAudit(connection, staffUserId, "PATIENT_PROFILE_CREATED", result.insertId, {
+            source: staffUserId ? "STAFF_WALK_IN" : "MOBILE_REGISTRATION"
         });
 
         await connection.commit();

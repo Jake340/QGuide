@@ -9,6 +9,8 @@ const clinicRoutes = require("../modules/clinics/clinic.routes");
 const checkinRoutes = require("../modules/checkin/checkin.routes");
 const queueRoutes = require("../modules/queues/queue.routes");
 const guidanceRoutes = require("../modules/guidance/guidance.routes");
+const geofenceRoutes = require("../modules/geofence/geofence.routes");
+const displayRoutes = require("../modules/display/display.routes");
 
 const router = express.Router();
 
@@ -21,5 +23,7 @@ router.use("/clinics", clinicRoutes);
 router.use("/checkin", checkinRoutes);
 router.use("/queues", queueRoutes);
 router.use("/guidance", guidanceRoutes);
+router.use("/geofence", geofenceRoutes);
+router.use("/display", displayRoutes);
 
 module.exports = router;

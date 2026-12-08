@@ -1,4 +1,14 @@
 {
+  "name": "q-guide",
+  "private": true,
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "npm --prefix backend ci && npm --prefix staff_dashboard ci --include=dev && npm --prefix staff_dashboard run build",
+    "start": "npm --prefix backend start",
+    "copy-db-online": "node backend/scripts/copy-db-online.js"
+  },
   "dependencies": {
     "bcryptjs": "^3.0.3",
     "express-rate-limit": "^8.7.1"

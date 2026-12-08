@@ -1,4 +1,10 @@
-const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || "http://localhost:3000/api").replace(/\/$/, "");
+// Online, the backend serves this dashboard, so the API is on the same address ("/api").
+const API_BASE_URL = (
+    import.meta.env.VITE_API_BASE_URL || (import.meta.env.PROD ? "/api" : "http://localhost:3000/api")
+).replace(/\/$/, "");
+
+// The "Now Serving" TV board is served by the backend next to the API.
+export const DISPLAY_URL = `${API_BASE_URL.replace(/\/api$/, "")}/display/`;
 
 export class ApiError extends Error {
     constructor(message, status = 0, payload = null) {

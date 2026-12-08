@@ -1,16 +1,10 @@
 const pool = require("../../config/db");
-
-function validDate(value) {
-    if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
-    const date = new Date(`${value}T00:00:00.000Z`);
-    return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
-}
+const { isValidDate } = require("../../utils/dates");
 
 async function getClinicGuidance(clinicCode) {
     const [rows] = await pool.execute(
         `SELECT c.clinic_code AS clinicCode,
                 c.clinic_name AS clinicName,
-                cr.building_name AS buildingName,
                 cr.floor_label AS floorLabel,
                 cr.room_number AS roomNumber,
                 cr.directions_text AS directions
@@ -30,7 +24,6 @@ async function getClinicGuidance(clinicCode) {
     if (!rows.length) return null;
     const row = rows[0];
     const location = row.roomNumber ? {
-        buildingName: row.buildingName,
         floorLabel: row.floorLabel,
         roomNumber: row.roomNumber,
         directions: row.directions
@@ -39,7 +32,6 @@ async function getClinicGuidance(clinicCode) {
     let message = `${row.clinicName} is selected.`;
     if (location) {
         message = `${row.clinicName} is located on ${location.floorLabel}, Room ${location.roomNumber}.`;
-        if (location.buildingName) message += ` Building: ${location.buildingName}.`;
         if (location.directions) message += ` ${location.directions}`;
     } else {
         message += " The room location has not been configured; please ask authorized hospital staff for directions.";
@@ -54,18 +46,17 @@ async function getClinicGuidance(clinicCode) {
 }
 
 async function getPatientQueueStatus({ patientCode, dateOfBirth, tokenNumber, queueDate }) {
-    if (!validDate(queueDate)) return { kind: "invalid_date" };
+    if (!isValidDate(queueDate)) return { kind: "invalid_date" };
 
     const [rows] = await pool.execute(
         `SELECT qt.id AS ticketId,
                 qt.token_number AS tokenNumber,
                 qt.sequence_number AS sequenceNumber,
-                qt.queue_date AS queueDate,
+                DATE_FORMAT(qt.queue_date, '%Y-%m-%d') AS queueDate,
                 qt.status,
                 c.clinic_code AS clinicCode,
                 c.clinic_name AS clinicName,
                 p.full_name AS patientName,
-                cr.building_name AS buildingName,
                 cr.floor_label AS floorLabel,
                 cr.room_number AS roomNumber,
                 cr.directions_text AS directions
@@ -100,7 +91,6 @@ async function getPatientQueueStatus({ patientCode, dateOfBirth, tokenNumber, qu
     }
 
     const location = row.roomNumber ? {
-        buildingName: row.buildingName,
         floorLabel: row.floorLabel,
         roomNumber: row.roomNumber,
         directions: row.directions
@@ -128,6 +118,5 @@ async function getPatientQueueStatus({ patientCode, dateOfBirth, tokenNumber, qu
 
 module.exports = {
     getClinicGuidance,
-    getPatientQueueStatus,
-    validDate
+    getPatientQueueStatus
 };

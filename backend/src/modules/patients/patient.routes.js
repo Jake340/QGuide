@@ -1,12 +1,13 @@
 const express = require("express");
 const { rateLimit } = require("express-rate-limit");
+const { patientLimit } = require("../../utils/rateLimits");
 const patientController = require("./patient.controller");
 
 const router = express.Router();
 
 const registrationLimiter = rateLimit({
     windowMs: 15 * 60 * 1000,
-    limit: 8,
+    limit: patientLimit(8),
     standardHeaders: true,
     legacyHeaders: false,
     message: {
@@ -17,7 +18,7 @@ const registrationLimiter = rateLimit({
 
 const lookupLimiter = rateLimit({
     windowMs: 15 * 60 * 1000,
-    limit: 10,
+    limit: patientLimit(10),
     standardHeaders: true,
     legacyHeaders: false,
     message: {

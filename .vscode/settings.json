@@ -1,0 +1,6 @@
+{
+  "terminal.integrated.env.windows": {
+    "ANDROID_ADB_SERVER_PORT": "5038",
+    "PATH": "C:\\src\\flutter\\bin;${env:PATH}"
+  }
+}

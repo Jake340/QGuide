@@ -20,7 +20,7 @@ INSERT INTO clinic_rooms (
 )
 SELECT
   c.id,
-  'DEMO BUILDING - VERIFY',
+  NULL,
   '2nd Floor',
   '204',
   'DEMO ONLY: the proposal example says 2nd Floor, Room 204. Verify with EVMC before any real use.',

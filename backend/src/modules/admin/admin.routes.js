@@ -1,7 +1,13 @@
 const express = require("express");
-const authenticateToken = require("../../middleware/authorize.middleware");
+const authenticateToken = require("../../middleware/auth.middleware");
 const authorizeRoles = require("../../middleware/authorize.middleware");
-const adminController = require("./admin-management.controller");
+const clinics = require("./clinics.controller");
+const staff = require("./staff.controller");
+const rooms = require("./rooms.controller");
+const audit = require("./audit.controller");
+const patients = require("./patients.controller");
+const geofence = require("./geofence.controller");
+const devices = require("./devices.controller");
 
 const router = express.Router();
 
@@ -22,14 +28,24 @@ router.get(
 // All management endpoints below require an active ADMIN token.
 router.use(authenticateToken, authorizeRoles("ADMIN"));
 
-router.get("/clinics", adminController.listClinics);
-router.post("/clinics", adminController.createClinic);
-router.patch("/clinics/:clinicId", adminController.updateClinic);
+router.get("/clinics", clinics.listClinics);
+router.post("/clinics", clinics.createClinic);
+router.patch("/clinics/:clinicId", clinics.updateClinic);
 
-router.get("/staff", adminController.listStaff);
-router.post("/staff", adminController.createStaff);
-router.patch("/staff/:userId", adminController.updateStaff);
+router.get("/staff", staff.listStaff);
+router.post("/staff", staff.createStaff);
+router.patch("/staff/:userId", staff.updateStaff);
 
-router.get("/audit-logs", adminController.listAuditLogs);
+router.get("/connected-devices", devices.connectedDevices);
+
+router.get("/rooms", rooms.listRooms);
+router.patch("/rooms/:roomId", rooms.assignRoomNurse);
+
+router.get("/audit-logs", audit.listAuditLogs);
+
+router.get("/patients", patients.listPatients);
+
+router.get("/geofence", geofence.getGeofence);
+router.put("/geofence", geofence.updateGeofence);
 
 module.exports = router;

@@ -1,12 +1,14 @@
 const express = require("express");
 const { rateLimit } = require("express-rate-limit");
+const { patientLimit } = require("../../utils/rateLimits");
 const guidanceController = require("./guidance.controller");
 
 const router = express.Router();
 
+// The patient page checks every 15 seconds, or 60 times in this window per phone.
 const queueStatusLimiter = rateLimit({
     windowMs: 15 * 60 * 1000,
-    limit: 12,
+    limit: patientLimit(240),
     standardHeaders: true,
     legacyHeaders: false,
     message: {

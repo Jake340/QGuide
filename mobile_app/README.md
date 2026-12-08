@@ -1,17 +1,13 @@
-# q_guide
+# Q-Guide Android App
 
-A new Flutter project.
+The optional patient app, which uses geofencing to notify patients on arrival.
+See the [main README](../README.md) for the project layout.
 
-## Getting Started
+```
+flutter run                  Run on a connected phone or emulator
+flutter analyze              Check the code
+```
 
-This project is a starting point for a Flutter application.
-
-A few resources to get you started if this is your first Flutter project:
-
-- [Learn Flutter](https://docs.flutter.dev/get-started/learn-flutter)
-- [Write your first Flutter app](https://docs.flutter.dev/get-started/codelab)
-- [Flutter learning resources](https://docs.flutter.dev/reference/learning-resources)
-
-For help getting started with Flutter development, view the
-[online documentation](https://docs.flutter.dev/), which offers tutorials,
-samples, guidance on mobile development, and a full API reference.
+Set the backend address with
+`--dart-define=QGUIDE_API_BASE_URL=http://YOUR_PC_ADDRESS:3000/api`. The Android
+emulator uses `http://10.0.2.2:3000/api` by default.

@@ -1,8 +1,8 @@
 const {
     getClinicGuidance,
-    getPatientQueueStatus,
-    validDate
+    getPatientQueueStatus
 } = require("./guidance.service");
+const { isValidDate } = require("../../utils/dates");
 
 async function clinic(req, res, next) {
     try {
@@ -36,7 +36,7 @@ async function queueStatus(req, res, next) {
         if (!/^[A-Z0-9-]{3,40}$/.test(patientCode)
             || !/^\d{4}-\d{2}-\d{2}$/.test(String(dateOfBirth || ""))
             || !/^[A-Z0-9-]{1,30}$/.test(tokenNumber)
-            || !validDate(queueDate)) {
+            || !isValidDate(queueDate)) {
             return res.status(400).json({
                 status: "error",
                 message: "patientCode, valid dateOfBirth, tokenNumber, and queueDate (YYYY-MM-DD) are required."

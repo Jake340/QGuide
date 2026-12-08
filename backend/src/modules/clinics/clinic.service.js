@@ -7,7 +7,6 @@ async function listActiveClinics() {
             c.clinic_code AS clinicCode,
             c.clinic_name AS clinicName,
             c.description,
-            r.building_name AS buildingName,
             r.floor_label AS floorLabel,
             r.room_number AS roomNumber,
             r.directions_text AS directions
@@ -30,7 +29,6 @@ async function listActiveClinics() {
         clinicName: row.clinicName,
         description: row.description,
         location: row.roomNumber ? {
-            buildingName: row.buildingName,
             floorLabel: row.floorLabel,
             roomNumber: row.roomNumber,
             directions: row.directions

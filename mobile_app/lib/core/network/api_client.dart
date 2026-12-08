@@ -5,11 +5,7 @@ import 'package:http/http.dart' as http;
 import '../config/api_config.dart';
 
 class ApiException implements Exception {
-  const ApiException(
-    this.message, {
-    this.statusCode,
-    this.data,
-  });
+  const ApiException(this.message, {this.statusCode, this.data});
 
   final String message;
   final int? statusCode;
@@ -44,9 +40,7 @@ class ApiClient {
     late http.Response response;
 
     try {
-      final headers = <String, String>{
-        'Accept': 'application/json',
-      };
+      final headers = <String, String>{'Accept': 'application/json'};
 
       if (body != null) {
         headers['Content-Type'] = 'application/json; charset=UTF-8';
@@ -131,13 +125,21 @@ class ApiClient {
     required String patientCode,
     required String dateOfBirth,
     required String clinicCode,
+    String arrivalMethod = 'MANUAL',
   }) {
     return post('/checkin', <String, dynamic>{
       'patientCode': patientCode,
       'dateOfBirth': dateOfBirth,
       'clinicCode': clinicCode,
-      'arrivalMethod': 'MANUAL',
+      'arrivalMethod': arrivalMethod,
     });
+  }
+
+  Future<Map<String, dynamic>> getGeofence() async {
+    final data = await get('/geofence');
+    final geofence = data['geofence'];
+    if (geofence is! Map) return <String, dynamic>{'enabled': false};
+    return Map<String, dynamic>.from(geofence);
   }
 
   Future<Map<String, dynamic>> getClinicGuidance(String clinicCode) {

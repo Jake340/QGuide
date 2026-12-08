@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#061630">
+    <title>Complete your check-in · Q-Guide</title>
+    <link rel="icon" type="image/png" href="logo.png">
+    <link rel="stylesheet" href="checkin.css">
+</head>
+<body>
+    <header class="hero">
+        <div class="hero-brand">
+            <img src="logo.png" alt="" width="44" height="44">
+            <div class="topbar-text">
+                <strong>Q-Guide</strong>
+                <span>EVMC · Outpatient Department</span>
+            </div>
+        </div>
+        <p class="hero-title">Complete your check-in</p>
+        <p class="hero-sub">You are connected to the Q-Guide Wi-Fi. Get your queue number and directions in about a minute. No app download needed.</p>
+    </header>
+
+    <main class="page">
+        <div id="message" class="alert" role="alert" hidden></div>
+
+        <section id="checkin-view">
+            <div id="saved-tickets" class="saved-tickets" hidden>
+                <div id="saved-list" class="saved-list"></div>
+                <p class="divider">or check in for another visit</p>
+            </div>
+
+            <div id="intro" class="card intro">
+                <h1>Complete your check-in</h1>
+                <p>Get your queue number and directions in about a minute. No app download needed.</p>
+            </div>
+
+            <div id="mode-tabs" class="tabs" role="group" aria-label="Patient type">
+                <button type="button" id="tab-new" class="tab active" aria-pressed="true">New patient</button>
+                <button type="button" id="tab-returning" class="tab" aria-pressed="false">Returning patient</button>
+            </div>
+
+            <form id="checkin-form" class="card form" novalidate>
+                <p id="registered-note" class="note" hidden></p>
+                <p id="returning-note" class="lead" hidden>Welcome back. Use the patient code from your last visit.</p>
+
+                <label id="field-name">Full name
+                    <input id="full-name" autocomplete="name" autocapitalize="words" maxlength="150">
+                </label>
+
+                <label id="field-code" hidden>Patient code
+                    <input id="patient-code" autocapitalize="characters" autocomplete="off" maxlength="40">
+                </label>
+
+                <label id="field-dob">Date of birth
+                    <input id="date-of-birth" type="date" autocomplete="bday">
+                </label>
+
+                <label id="field-contact">
+                    <span>Contact number <span class="optional">(optional)</span></span>
+                    <input id="contact-number" type="tel" autocomplete="tel" maxlength="30" placeholder="09XX XXX XXXX">
+                </label>
+
+                <label>Clinic you are visiting
+                    <select id="clinic" disabled>
+                        <option value="">Loading clinics…</option>
+                    </select>
+                </label>
+
+                <button type="submit" id="submit" class="button primary">Get my queue number</button>
+                <button type="button" id="retry-clinics" class="button secondary" hidden>Try loading clinics again</button>
+            </form>
+            <p id="privacy-note" class="small center">Your details are used only to manage your OPD visit.</p>
+            <p id="lost-code-note" class="small center" hidden>Lost your code? Ask the OPD desk. Staff can look you up.</p>
+        </section>
+
+        <section id="ticket-view" hidden>
+            <div id="ticket-card" class="card ticket">
+                <div id="turn-header" class="turn-header" hidden>
+                    <span class="bell" aria-hidden="true">
+                        <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.9 1.9 0 0 0 3.4 0"/></svg>
+                    </span>
+                    <h2>It's your turn</h2>
+                </div>
+                <span id="ticket-eyebrow" class="eyebrow">YOUR QUEUE NUMBER</span>
+                <div id="ticket-number" class="ticket-number"></div>
+                <div id="ticket-clinic" class="ticket-clinic"></div>
+                <span id="ticket-status" class="status"><span class="dot" aria-hidden="true"></span><span id="ticket-status-text"></span></span>
+                <div id="ticket-position" class="position"></div>
+                <div id="ticket-ahead" class="ahead" hidden>
+                    <div><b id="ahead-count"></b><span>ahead of you</span></div>
+                    <div><b id="line-place"></b><span>in line</span></div>
+                </div>
+                <div id="ticket-updated" class="live" hidden></div>
+            </div>
+
+            <div id="room-tiles" class="room-tiles" hidden>
+                <div><span>FLOOR</span><b id="room-floor"></b></div>
+                <div><span>ROOM</span><b id="room-number"></b></div>
+            </div>
+
+            <div class="card directions">
+                <span class="pin" aria-hidden="true">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 21s-7-6.2-7-11a7 7 0 0 1 14 0c0 4.8-7 11-7 11z"/><circle cx="12" cy="10" r="2.5"/></svg>
+                </span>
+                <div>
+                    <h2 id="directions-title">Directions</h2>
+                    <p id="ticket-directions"></p>
+                </div>
+            </div>
+
+            <p id="connection-note" class="alert" role="status" hidden>Cannot reach Q-Guide right now. Your number is still valid. This page will update when you are back on the hospital Wi-Fi.</p>
+
+            <div id="missed-note" class="card" hidden>
+                <h2>Not there in time?</h2>
+                <p class="small">If you miss your call you may be marked not present. Go to the room and tell the staff.</p>
+            </div>
+
+            <div class="card">
+                <h2>Keep your number</h2>
+                <p id="save-note" class="small">Your number stays on this phone and updates by itself until your visit is done. A screenshot helps too.</p>
+                <div class="code-box">
+                    <span id="ticket-code"></span>
+                    <button type="button" id="copy-code" class="copy">Copy</button>
+                </div>
+                <p class="small">Keep your code private. With it and your date of birth, you can see this ticket again under Returning patient.</p>
+            </div>
+
+            <button type="button" id="refresh" class="button secondary">Refresh my status</button>
+            <button type="button" id="another" class="link-button">Check in another patient</button>
+        </section>
+    </main>
+
+    <script src="checkin.js"></script>
+</body>
+</html>

@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#061630">
+    <title>Q-Guide · Now Serving</title>
+    <link rel="icon" type="image/png" href="/checkin/logo.png">
+    <link rel="stylesheet" href="display.css">
+</head>
+<body>
+    <header class="board-header">
+        <div class="brand">
+            <img src="/checkin/logo.png" alt="">
+            <div>
+                <strong>Q-Guide</strong>
+                <span>Eastern Visayas Medical Center · Outpatient Department</span>
+            </div>
+        </div>
+        <div class="title"><h1>Now Serving</h1><span id="board-title"></span></div>
+        <div class="clock">
+            <strong id="clock-time">--:--</strong>
+            <span id="clock-date"></span>
+        </div>
+    </header>
+
+    <section id="call-banner" class="call-banner" hidden aria-live="assertive">
+        <span class="call-label">Now calling</span>
+        <strong id="call-token" class="call-token"></strong>
+        <span id="call-where" class="call-where"></span>
+    </section>
+
+    <main id="clinics" class="clinics" aria-live="polite"></main>
+
+    <footer class="board-footer">
+        <p>Please wait for your number. When it appears here, go to the room shown.</p>
+        <p class="hint">Not checked in yet? Connect to the Q-Guide Wi-Fi on your phone.</p>
+        <span id="status" class="status">Connecting…</span>
+        <button type="button" id="sound" class="sound">Turn on sound</button>
+    </footer>
+
+    <script src="display.js"></script>
+</body>
+</html>

@@ -1,4 +1,5 @@
 const pool = require("../../config/db");
+const { getManilaDate, isValidDate } = require("../../utils/dates");
 
 const VALID_STATUSES = [
     "WAITING",
@@ -18,25 +19,6 @@ const ALLOWED_TRANSITIONS = {
     NO_SHOW: ["WAITING"]
 };
 
-function getManilaDate() {
-    const parts = new Intl.DateTimeFormat("en-CA", {
-        timeZone: "Asia/Manila",
-        year: "numeric",
-        month: "2-digit",
-        day: "2-digit"
-    }).formatToParts(new Date());
-    const values = Object.fromEntries(parts.map((part) => [part.type, part.value]));
-    return `${values.year}-${values.month}-${values.day}`;
-}
-
-function validDate(value) {
-    if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
-        return false;
-    }
-    const date = new Date(`${value}T00:00:00.000Z`);
-    return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
-}
-
 async function getClinicByCode(connection, clinicCode) {
     const [rows] = await connection.execute(
         `SELECT id, clinic_code, clinic_name, is_active
@@ -44,6 +26,19 @@ async function getClinicByCode(connection, clinicCode) {
          WHERE clinic_code = ?
          LIMIT 1`,
         [clinicCode]
+    );
+    return rows[0] || null;
+}
+
+async function getAssignedRoom(userId) {
+    const [rows] = await pool.execute(
+        `SELECT c.clinic_code AS clinicCode, c.clinic_name AS clinicName,
+                r.floor_label AS floorLabel, r.room_number AS roomNumber
+         FROM clinic_rooms r
+         INNER JOIN clinics c ON c.id = r.clinic_id
+         WHERE r.assigned_user_id = ? AND r.is_active = 1 AND c.is_active = 1
+         LIMIT 1`,
+        [userId]
     );
     return rows[0] || null;
 }
@@ -59,7 +54,7 @@ async function writeAudit(connection, actorUserId, action, ticketId, details) {
 
 async function getQueueList({ clinicCode, queueDate, status }) {
     const date = queueDate || getManilaDate();
-    if (!validDate(date)) {
+    if (!isValidDate(date)) {
         return { kind: "invalid_date" };
     }
 
@@ -81,13 +76,14 @@ async function getQueueList({ clinicCode, queueDate, status }) {
                 qt.id AS ticketId,
                 qt.token_number AS tokenNumber,
                 qt.sequence_number AS sequenceNumber,
-                qt.queue_date AS queueDate,
+                DATE_FORMAT(qt.queue_date, '%Y-%m-%d') AS queueDate,
                 qt.status,
                 qt.called_at AS calledAt,
                 qt.in_service_at AS inServiceAt,
                 qt.completed_at AS completedAt,
                 pv.visit_code AS visitCode,
                 pv.checked_in_at AS checkedInAt,
+                pv.arrival_method AS arrivalMethod,
                 p.patient_code AS patientCode,
                 p.full_name AS patientName,
                 c.clinic_code AS clinicCode,
@@ -131,6 +127,7 @@ async function getQueueList({ clinicCode, queueDate, status }) {
                 status: row.status,
                 visitCode: row.visitCode,
                 checkedInAt: row.checkedInAt,
+                arrivalMethod: row.arrivalMethod,
                 patient: {
                     patientCode: row.patientCode,
                     fullName: row.patientName
@@ -243,7 +240,7 @@ async function callNext({ clinicCode, actorUserId }) {
     }
 }
 
-async function changeTicketStatus({ ticketId, newStatus, actorUserId, reason }) {
+async function changeTicketStatus({ ticketId, newStatus, actorUserId, reason, onlyClinicCode = null }) {
     if (!VALID_STATUSES.includes(newStatus)) return { kind: "invalid_status" };
 
     const connection = await pool.getConnection();
@@ -271,6 +268,12 @@ async function changeTicketStatus({ ticketId, newStatus, actorUserId, reason }) 
 
         const ticket = rows[0];
         const previousStatus = ticket.status;
+
+        if (onlyClinicCode && ticket.clinic_code !== onlyClinicCode) {
+            await connection.rollback();
+            transactionStarted = false;
+            return { kind: "other_clinic" };
+        }
 
         if (!ALLOWED_TRANSITIONS[previousStatus].includes(newStatus)) {
             await connection.rollback();
@@ -335,8 +338,7 @@ async function changeTicketStatus({ ticketId, newStatus, actorUserId, reason }) 
 
 module.exports = {
     VALID_STATUSES,
-    getManilaDate,
-    validDate,
+    getAssignedRoom,
     getQueueList,
     callNext,
     changeTicketStatus

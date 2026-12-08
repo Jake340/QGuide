@@ -1,31 +1,21 @@
 const crypto = require("node:crypto");
 const pool = require("../../config/db");
-
-function getManilaDate() {
-    const parts = new Intl.DateTimeFormat("en-CA", {
-        timeZone: "Asia/Manila",
-        year: "numeric",
-        month: "2-digit",
-        day: "2-digit"
-    }).formatToParts(new Date());
-    const values = Object.fromEntries(parts.map((part) => [part.type, part.value]));
-    return `${values.year}-${values.month}-${values.day}`;
-}
+const { getManilaDate } = require("../../utils/dates");
 
 function makeVisitCode(queueDate) {
     return `VIS-${queueDate.replace(/-/g, "")}-${crypto.randomBytes(4).toString("hex").toUpperCase()}`;
 }
 
-async function writeCheckinAudit(connection, ticketId, clinicCode, tokenNumber, queueDate) {
+async function writeCheckinAudit(connection, staffUserId, ticketId, clinicCode, tokenNumber, queueDate) {
     await connection.execute(
         `INSERT INTO audit_logs
             (actor_user_id, action, entity_type, entity_id, details_json)
-         VALUES (NULL, 'PATIENT_CHECKIN_CREATED', 'QUEUE_TICKET', ?, ?)`,
-        [ticketId, JSON.stringify({ clinicCode, tokenNumber, queueDate, status: "WAITING" })]
+         VALUES (?, 'PATIENT_CHECKIN_CREATED', 'QUEUE_TICKET', ?, ?)`,
+        [staffUserId, ticketId, JSON.stringify({ clinicCode, tokenNumber, queueDate, status: "WAITING" })]
     );
 }
 
-async function checkInPatient({ patientCode, dateOfBirth, clinicCode, arrivalMethod }) {
+async function checkInPatient({ patientCode, dateOfBirth, clinicCode, arrivalMethod, staffUserId = null }) {
     const queueDate = getManilaDate();
     const connection = await pool.getConnection();
     let transactionStarted = false;
@@ -83,7 +73,7 @@ async function checkInPatient({ patientCode, dateOfBirth, clinicCode, arrivalMet
         const [existingTickets] = await connection.execute(
             `SELECT qt.token_number AS tokenNumber,
                     qt.status,
-                    qt.queue_date AS queueDate,
+                    DATE_FORMAT(qt.queue_date, '%Y-%m-%d') AS queueDate,
                     c.clinic_name AS clinicName
              FROM queue_tickets qt
              INNER JOIN patient_visits pv ON pv.id = qt.visit_id
@@ -104,7 +94,7 @@ async function checkInPatient({ patientCode, dateOfBirth, clinicCode, arrivalMet
         }
 
         const [roomRows] = await connection.execute(
-            `SELECT id, building_name AS buildingName, floor_label AS floorLabel,
+            `SELECT id, floor_label AS floorLabel,
                     room_number AS roomNumber, directions_text AS directions
              FROM clinic_rooms
              WHERE clinic_id = ? AND is_active = 1
@@ -138,8 +128,8 @@ async function checkInPatient({ patientCode, dateOfBirth, clinicCode, arrivalMet
             `INSERT INTO patient_visits
                 (visit_code, patient_id, clinic_id, clinic_room_id,
                  arrival_method, created_by_user_id)
-             VALUES (?, ?, ?, ?, ?, NULL)`,
-            [visitCode, patient.id, clinic.id, room ? room.id : null, arrivalMethod]
+             VALUES (?, ?, ?, ?, ?, ?)`,
+            [visitCode, patient.id, clinic.id, room ? room.id : null, arrivalMethod, staffUserId]
         );
 
         const [ticketResult] = await connection.execute(
@@ -152,12 +142,13 @@ async function checkInPatient({ patientCode, dateOfBirth, clinicCode, arrivalMet
         await connection.execute(
             `INSERT INTO queue_status_history
                 (queue_ticket_id, previous_status, new_status, changed_by_user_id, reason)
-             VALUES (?, NULL, 'WAITING', NULL, 'Patient self check-in')`,
-            [ticketResult.insertId]
+             VALUES (?, NULL, 'WAITING', ?, ?)`,
+            [ticketResult.insertId, staffUserId, staffUserId ? "Walk-in registered by staff" : "Patient self check-in"]
         );
 
         await writeCheckinAudit(
             connection,
+            staffUserId,
             ticketResult.insertId,
             clinic.clinic_code,
             tokenNumber,
@@ -189,7 +180,6 @@ async function checkInPatient({ patientCode, dateOfBirth, clinicCode, arrivalMet
                 clinicCode: clinic.clinic_code,
                 clinicName: clinic.clinic_name,
                 location: room ? {
-                    buildingName: room.buildingName,
                     floorLabel: room.floorLabel,
                     roomNumber: room.roomNumber,
                     directions: room.directions

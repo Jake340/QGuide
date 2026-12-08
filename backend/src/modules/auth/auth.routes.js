@@ -6,13 +6,15 @@ const {
     getCurrentUser
 } = require("./auth.controller");
 
-const authenticateToken = require("../../middleware/authorize.middleware");
+const authenticateToken = require("../../middleware/auth.middleware");
 
 const router = express.Router();
 
 const loginLimiter = rateLimit({
     windowMs: 15 * 60 * 1000,
     limit: 10,
+    // Only failed sign-ins count, so switching accounts while testing never locks anyone out.
+    skipSuccessfulRequests: true,
     standardHeaders: true,
     legacyHeaders: false,
     message: {
